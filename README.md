@@ -88,7 +88,8 @@ $results = $searchcraft->search()->query('my_index', 'search term');
 $results = $searchcraft->search()->query('my_index', 'search term', [
     'limit' => 20,
     'offset' => 0,
-    'sort' => 'price:asc',
+    'order_by' => 'price',
+    'sort' => 'asc',
     'mode' => 'fuzzy'
 ]);
 
