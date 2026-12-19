@@ -29,7 +29,7 @@ The client can be initialized with different types of API keys, depending on you
 ```php
 use Searchcraft\Searchcraft;
 
-// Using an admin key (full access)
+// Using an admin key (manages indexes, federations and keys)
 $searchcraft_full = new Searchcraft('your-admin-key');
 
 // Using a read-only key (search and read operations only)
@@ -38,6 +38,26 @@ $searchcraft_reader = new Searchcraft('your-read-key', Searchcraft::KEY_TYPE_REA
 // Using an ingest key (document operations only)
 $searchcraft_ingestion = new Searchcraft('your-ingest-key', Searchcraft::KEY_TYPE_INGEST);
 ```
+
+The client sends the one key it is given on every request, so use a key that
+holds the permissions for the operations you call. On Searchcraft Engine
+0.12:
+
+- Creating an index needs a super user key, one holding every permission
+  (`Permissions::PRESET_SUPER_USER`, 511). An admin key (63) is not enough.
+- Deleting an index needs an admin key, and so does replacing or patching an
+  index with `ai` or `ai_enabled` settings.
+- Replacing (`updateIndex`) or patching (`patchIndex`) an index without AI
+  settings works with an ingest key.
+- Semantic searches and AI summaries need a read key that also carries the AI
+  add-on (`Permissions::PRESET_READ | Permissions::PRESET_AI`). A plain read
+  key is rejected with a 401.
+- Federation reads, searches and summaries need a read key created for that
+  federation; a federation summary needs that key to carry the AI add-on too.
+- Tracking measure events needs only a read key.
+
+See [Access Keys](https://docs.searchcraft.io/api/reference/keys/?utm_campaign=oss&utm_source=github&utm_medium=searchcraft-php-client) for the permission
+values.
 
 By default, the client connects to `http://localhost:8000`. To use a different endpoint such as a Searchcraft Cloud cluster:
 
@@ -280,7 +300,11 @@ $searchResults = $searchcraft->search()->federatedQuery('my_federation', 'search
 
 ## Index Operations
 
-Index administration operations require an admin key.
+Reading indexes needs a read key. Creating an index needs a super user key
+(`Permissions::PRESET_SUPER_USER`), and deleting one needs an admin key.
+Replacing or patching an index works with an ingest key unless the request
+carries `ai` or `ai_enabled`, which needs an admin key (Searchcraft Engine
+0.12 and later).
 
 ### List Indexes
 
@@ -295,6 +319,12 @@ $indexDetails = $searchcraft->index()->getIndex('products');
 ```
 
 ### Create Index
+
+Creating an index needs a super user key, one holding every permission
+(`Permissions::PRESET_SUPER_USER`, 511); an admin key (63) is rejected with a
+401. The optional `ai` block configures [AI features](https://docs.searchcraft.io/api/schema/?utm_campaign=oss&utm_source=github&utm_medium=searchcraft-php-client#optional-ai-configuration),
+including the `intent_detection_model` that enables semantic search
+(self-hosted installs only; Searchcraft Cloud configures it for you).
 
 ```php
 $newIndex = $searchcraft->index()->createIndex('blog', [
@@ -409,6 +439,16 @@ to its default. It is also the only way to change `fields` or to clear
 `search_fields`, `weight_multipliers` or `language` — `patchIndex` cannot do
 either.
 
+Which key to use, on Searchcraft Engine 0.12 and later:
+
+- Without `ai` or `ai_enabled`, use an ingest key: the engine keeps the
+  index's stored AI settings. The same replace sent with an admin key removes
+  the stored AI configuration.
+- With `ai` or `ai_enabled`, use an admin key. The `ai` block you send
+  replaces the stored one, and sending only `ai_enabled` removes the stored
+  `ai` block, so send the complete `ai` block to keep it. An ingest key's
+  replace is accepted, but the AI settings in it are ignored.
+
 ### Patch Index
 
 ```php
@@ -424,6 +464,23 @@ $patchedIndex = $searchcraft->index()->patchIndex('blog', [
     'time_decay_field' => 'publishedAt',
     'auto_commit_delay' => 2,
     'exclude_stop_words' => true
+]);
+```
+
+A patch without `ai` or `ai_enabled` works with an ingest key. Including either
+needs an admin key; an ingest key's patch is rejected with a 401. `ai`
+replaces the whole stored AI block, so include every AI setting you want to
+keep, such as `search_summary` when adding `intent_detection_model`:
+
+```php
+$searchcraft->index()->patchIndex('blog', [
+    'ai_enabled' => true,
+    'ai' => [
+        'llm_provider' => 'bedrock',
+        'llm_region' => 'us-east-1',
+        'intent_detection_model' => 'global.anthropic.claude-haiku-4-5-20251001-v1:0',
+        'search_summary' => ['model' => 'global.anthropic.claude-haiku-4-5-20251001-v1:0'],
+    ],
 ]);
 ```
 
@@ -446,6 +503,8 @@ $allStats = $searchcraft->index()->getStats();
 ```
 
 ### Delete Index
+
+Deleting an index needs an admin key.
 
 ```php
 $result = $searchcraft->index()->deleteIndex('my-index');
@@ -520,7 +579,7 @@ $searchcraft->stopwords()->deleteAllStopwords('blog');
 
 ## Federation Operations
 
-Federation operations allow you to manage federations that combine multiple indexes for cross-index search. Federation administration operations require an admin key, while federation search requires a read key.
+Federation operations allow you to manage federations that combine multiple indexes for cross-index search. Creating a federation needs an ingest key; updating or deleting one needs an admin key. Reading a federation (details, indexes, statistics, capabilities), searching it and summarizing it need a read key created for that federation (with its `federation_name`) that can reach every member index.
 
 ### List Federations
 

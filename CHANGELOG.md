@@ -30,6 +30,11 @@ Support for Searchcraft Engine 0.12.0.
 
 ### Changed
 
+- Doc comments and the README say which key each index operation needs on
+  engine 0.12: creating an index needs a super user key (511), deleting one an
+  admin key, and replacing or patching one an ingest key unless the request
+  carries `ai` or `ai_enabled`, which needs an admin key. They also explain
+  how a replace treats the stored AI settings for each key (KEY-010, KEY-011).
 - Doc comments and the README say that summaries are requested with
   `Accept: text/event-stream` and need a read key with the AI add-on
   (SSE-001, PRM-020).
