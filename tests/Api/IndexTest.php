@@ -7,6 +7,7 @@ use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 use Searchcraft\Api\Index;
+use Searchcraft\Tests\Helpers\RecordingHttpClient;
 
 beforeEach(function () {
     $this->apiKey = 'test-api-key';
@@ -401,4 +402,49 @@ test('Index::getStats gets /index/stats for all indexes', function () {
     $result = $this->index->getStats();
 
     expect($result)->toBe($responseData);
+});
+
+test('Index::createIndex and patchIndex send the ai block, including intent_detection_model, unchanged', function () {
+    $ai = [
+        'llm_provider' => 'bedrock',
+        'llm_region' => 'us-east-1',
+        'intent_detection_model' => 'global.anthropic.claude-haiku-4-5-20251001-v1:0',
+        'search_summary' => ['model' => 'global.anthropic.claude-haiku-4-5-20251001-v1:0'],
+    ];
+    $recorder = new RecordingHttpClient(200, json_encode(['status' => 200, 'data' => 'ok']));
+    $index = $recorder->api(Index::class, 'admin-key');
+
+    $index->createIndex('movies', ['search_fields' => ['title'], 'ai_enabled' => true, 'ai' => $ai]);
+    $index->patchIndex('movies', ['ai_enabled' => true, 'ai' => $ai]);
+
+    [$create, $patch] = $recorder->requests;
+    expect($create->getMethod())->toBe('POST');
+    expect((string) $create->getUri())->toBe('http://engine.test/index');
+    expect(json_decode((string) $create->getBody(), true))->toBe([
+        'index' => ['name' => 'movies', 'search_fields' => ['title'], 'ai_enabled' => true, 'ai' => $ai],
+    ]);
+    expect($patch->getMethod())->toBe('PATCH');
+    expect((string) $patch->getUri())->toBe('http://engine.test/index/movies');
+    expect(json_decode((string) $patch->getBody(), true))->toBe(['ai_enabled' => true, 'ai' => $ai]);
+});
+
+test('Index::getCapabilities returns the semantic search flags', function () {
+    $responseData = [
+        'status' => 200,
+        'data' => [
+            'ai' => [
+                'enabled' => true,
+                'searchSummaryConfigured' => false,
+                'llmProviderConfigured' => true,
+                'llmModelConfigured' => false,
+                'semanticSearchConfigured' => true,
+                'intentDetectionModelConfigured' => true,
+            ],
+        ],
+    ];
+    $recorder = new RecordingHttpClient(200, json_encode($responseData));
+    $index = $recorder->api(Index::class);
+
+    expect($index->getCapabilities('movies'))->toBe($responseData);
+    expect((string) $recorder->lastRequest()->getUri())->toBe('http://engine.test/index/movies/capabilities');
 });
