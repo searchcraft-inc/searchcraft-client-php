@@ -135,7 +135,9 @@ class Index extends Base
      *
      * Uses PUT /index/:index. Unlike {@see self::patchIndex} this is a
      * whole-schema replacement, so anything absent from `$options` reverts to
-     * its default. Use it to change `fields` or to clear `search_fields`,
+     * its default, and it deletes every document in the index: re-ingest them
+     * afterwards, or use {@see self::patchIndex} for changes that keep the
+     * documents. Use it to change `fields` or to clear `search_fields`,
      * `weight_multipliers` or `language`, none of which PATCH can do. Takes
      * the same configuration surface as {@see self::createIndex}.
      *
