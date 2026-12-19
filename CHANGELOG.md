@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Support for Searchcraft Engine 0.12.0.
+
+### Fixed
+
+- **`Measure::trackBatch()` was rejected by the engine.** It sent the events
+  as a bare JSON array, which the engine answers with a 422; it now sends
+  `{"items": [...]}`. A batch that is already wrapped (`['items' => [...]]`),
+  as code working around the bug may pass, is sent as given (OPS-060).
+
 ## 0.8.2
 
 Support for Searchcraft Engine 0.11.0, 0.11.1.

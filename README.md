@@ -679,6 +679,11 @@ $searchcraft->measure()->trackEvent([
 
 ### Track a Batch of Events
 
+Pass a list of events; the client sends them wrapped as `{"items": [...]}`,
+the shape the engine expects. Tracking events needs only a read key. One event
+the key may not record rejects the whole batch, though a failed batch may have
+been partly stored.
+
 ```php
 $searchcraft->measure()->trackBatch([
     [
