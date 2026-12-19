@@ -4,6 +4,36 @@
 
 Support for Searchcraft Engine 0.12.0.
 
+### Added
+
+- `Search::federatedSearchSummary()` wraps
+  `POST /federation/:name/search/summary`, streaming an AI summary of a
+  federated search. It takes the same options and callback and returns the
+  same events as `searchSummary()`, and needs a read key created for the
+  federation that also carries the AI add-on (OPS-012, OPS-041, SSE-001).
+- `Federation::getFederationCapabilities()` wraps
+  `GET /federation/:name/capabilities`, which reports on the federation's own
+  AI settings in the same shape as `Index::getCapabilities()` (OPS-033,
+  OPS-041).
+- `'mode' => 'semantic'` builds a `semantic` clause from a string query.
+  Until now an unrecognised mode, `semantic` included, fell back to `fuzzy`.
+  Doc comments and the README describe what a semantic search needs (a read
+  key with the AI add-on, an index or federation with
+  `intent_detection_model` configured) and the `semantic` block it returns
+  (OPS-010, OPS-011, PRM-020).
+- Documented the `facets` and `facet_depth` search options, the
+  `semanticSearchConfigured` and `intentDetectionModelConfigured` capability
+  flags, `ai.intent_detection_model`, and a federation's own `ai_enabled` and
+  `ai` settings, which `updateFederation()` keeps when omitted. All of these
+  are sent and returned unchanged (OPS-010, OPS-011, OPS-032, OPS-033,
+  OPS-040).
+
+### Changed
+
+- Doc comments and the README say that summaries are requested with
+  `Accept: text/event-stream` and need a read key with the AI add-on
+  (SSE-001, PRM-020).
+
 ### Fixed
 
 - **`Measure::trackBatch()` was rejected by the engine.** It sent the events

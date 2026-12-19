@@ -7,6 +7,7 @@ use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 use Searchcraft\Api\Federation;
+use Searchcraft\Tests\Helpers\RecordingHttpClient;
 
 beforeEach(function () {
     $this->apiKey = 'test-api-key';
@@ -341,4 +342,64 @@ test('Federation::getFederationStats', function () {
     $result = $this->federation->getFederationStats($federationName);
 
     expect($result)->toBe($responseData);
+});
+
+test('Federation::getFederationCapabilities gets the federation capabilities', function () {
+    $responseData = [
+        'status' => 200,
+        'data' => [
+            'ai' => [
+                'enabled' => true,
+                'searchSummaryConfigured' => true,
+                'llmProviderConfigured' => true,
+                'llmModelConfigured' => true,
+                'semanticSearchConfigured' => false,
+                'intentDetectionModelConfigured' => false,
+            ],
+        ],
+    ];
+    $recorder = new RecordingHttpClient(200, json_encode($responseData));
+
+    $result = $recorder->api(Federation::class)->getFederationCapabilities('news');
+
+    $request = $recorder->lastRequest();
+    expect($recorder->requests)->toHaveCount(1);
+    expect($request->getMethod())->toBe('GET');
+    expect((string) $request->getUri())->toBe('http://engine.test/federation/news/capabilities');
+    expect($request->getHeaderLine('Authorization'))->toBe('read-key');
+    expect($request->getHeaderLine('Accept'))->toBe('application/json');
+    expect((string) $request->getBody())->toBe('');
+    expect($result)->toBe($responseData);
+});
+
+test('Federation::createFederation and updateFederation send ai_enabled and ai unchanged', function () {
+    $config = [
+        'name' => 'news',
+        'friendly_name' => 'News',
+        'index_configurations' => [['name' => 'articles', 'weight_multiplier' => 1.0]],
+        'ai_enabled' => true,
+        'ai' => [
+            'llm_provider' => 'openai',
+            'llm_api_key' => 'sk-test',
+            'intent_detection_model' => 'gpt-4o-mini',
+            'search_summary' => ['model' => 'gpt-4o-mini'],
+        ],
+    ];
+    $expectedBody = '{"name":"news","friendly_name":"News",'
+        . '"index_configurations":[{"name":"articles","weight_multiplier":1.0}],'
+        . '"ai_enabled":true,"ai":{"llm_provider":"openai","llm_api_key":"sk-test",'
+        . '"intent_detection_model":"gpt-4o-mini","search_summary":{"model":"gpt-4o-mini"}}}';
+    $recorder = new RecordingHttpClient(200, json_encode(['status' => 200, 'data' => []]));
+    $federation = $recorder->api(Federation::class);
+
+    $federation->createFederation($config);
+    $federation->updateFederation('news', $config);
+
+    [$create, $update] = $recorder->requests;
+    expect($create->getMethod())->toBe('POST');
+    expect((string) $create->getUri())->toBe('http://engine.test/federation');
+    expect((string) $create->getBody())->toBe($expectedBody);
+    expect($update->getMethod())->toBe('PUT');
+    expect((string) $update->getUri())->toBe('http://engine.test/federation/news');
+    expect((string) $update->getBody())->toBe($expectedBody);
 });

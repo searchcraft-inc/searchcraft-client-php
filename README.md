@@ -105,6 +105,9 @@ $results = $searchcraft->search()->query('my_index', 'search term', ['mode' => '
 // Dynamic search
 $results = $searchcraft->search()->query('my_index', 'search term', ['mode' => 'dynamic']);
 
+// Semantic search (Searchcraft Engine 0.12.0 and later; see below)
+$results = $searchcraft->search()->query('my_index', 'tom hanks movies', ['mode' => 'semantic']);
+
 ```
 
 `time_taken` on the response is reported in seconds. `limit` defaults to 20
@@ -143,6 +146,64 @@ $results = $searchcraft->search()->query('my_index', 'search term', [
 `occur` and `fields` both describe a single clause, so they apply to string
 queries only. Passing either alongside an array query throws a
 `SearchcraftException` — set them inside the clause itself in that case.
+
+### Facet Options
+
+Searchcraft Engine 0.12.0 added two options that make facet counting cheaper
+or skip it. See [Facet Parameters](https://docs.searchcraft.io/api/search/?utm_campaign=oss&utm_source=github&utm_medium=searchcraft-php-client#facet-parameters).
+
+```php
+// Skip facet counting; the response has no `facets` member.
+$results = $searchcraft->search()->query('my_index', 'search term', [
+    'limit'  => 1,
+    'facets' => false,
+]);
+
+// Only the top level of facet counts, without `children`. The engine
+// accepts only 1 here and answers any other value with a 400.
+$results = $searchcraft->search()->query('my_index', 'search term', [
+    'facet_depth' => 1,
+]);
+```
+
+### Semantic Search
+
+A `semantic` clause (Searchcraft Engine 0.12.0 and later) describes what the
+user wants in natural language; the engine's intent detection model turns it
+into keyword searches against the existing index. It needs:
+
+- a read key that also carries the AI add-on
+  (`Permissions::PRESET_READ | Permissions::PRESET_AI`); a plain read key is
+  rejected with a 401;
+- an index with `ai_enabled` and an `ai` block that sets
+  `intent_detection_model` (for a federation search, the federation's own
+  `ai_enabled` and `ai`).
+
+At most one `semantic` clause is allowed per query, it cannot be `mustnot`,
+and the summary endpoints reject it. The engine checks these rules (a 400
+otherwise), and answers 502 if the LLM provider fails during intent
+detection. See [Semantic Search](https://docs.searchcraft.io/api/semantic-search/?utm_campaign=oss&utm_source=github&utm_medium=searchcraft-php-client).
+
+```php
+// A string query with mode 'semantic' becomes a single semantic clause.
+$results = $searchcraft->search()->query('movies', 'tom hanks movies', [
+    'mode' => 'semantic',
+]);
+
+// Or combine a semantic clause with filters in an array query.
+$results = $searchcraft->search()->query('movies', [
+    ['semantic' => ['ctx' => 'movies about a man who loses his memory']],
+    ['occur' => 'must', 'term' => ['ctx' => '/movies', 'fields' => 'category']],
+], ['limit' => 10]);
+
+// The response carries a `semantic` block alongside the hits.
+$semantic = $results['data']['semantic'];
+// ['original_query' => ..., 'detected_intent' => ..., 'bm25_keywords' => [...], 'intent_cached' => bool]
+```
+
+On a semantic search `count` is the number of distinct documents in the fused
+candidate set rather than every match in the index, and `time_taken` excludes
+intent detection.
 
 ### Additional Search Options
 
@@ -498,6 +559,11 @@ $stats = $searchcraft->federation()->getFederationStats('galaxy_news_federation'
 
 ### Create Federation
 
+From Searchcraft Engine 0.12.0 a federation has its own AI settings,
+`ai_enabled` and `ai` (the same object as an index's `ai`). Federation
+summaries and federated semantic searches use only these, never the member
+indexes'. See [Optional AI configuration](https://docs.searchcraft.io/api/federation/?utm_campaign=oss&utm_source=github&utm_medium=searchcraft-php-client#optional-ai-configuration).
+
 ```php
 // Create a new federation with weighted index configurations
 $newFederation = $searchcraft->federation()->createFederation([
@@ -520,6 +586,21 @@ $newFederation = $searchcraft->federation()->createFederation([
             'weight_multiplier' => 1.5
         ]
     ]
+]);
+
+// A federation with its own AI settings
+$aiFederation = $searchcraft->federation()->createFederation([
+    'name' => '4_galaxy_news_ai',
+    'friendly_name' => 'Galaxy News AI Federation',
+    'index_configurations' => [
+        ['name' => 'news_articles', 'weight_multiplier' => 1.0],
+    ],
+    'ai_enabled' => true,
+    'ai' => [
+        'llm_provider' => 'openai',
+        'llm_api_key' => 'your-openai-key',
+        'search_summary' => ['model' => 'gpt-4o-mini'],
+    ],
 ]);
 ```
 
@@ -552,6 +633,10 @@ $updatedFederation = $searchcraft->federation()->updateFederation('galaxy_news_f
 ]);
 ```
 
+`updateFederation` replaces every other field, but keeps the stored
+`ai_enabled` and `ai` when you leave them out. Send `ai` to replace the stored
+block, or `'ai_enabled' => false` to turn AI features off.
+
 ### Delete Federation
 
 ```php
@@ -567,17 +652,37 @@ Requires Searchcraft Engine 0.10.0 or later.
 
 ```php
 // Returns whether AI features are enabled and which pieces
-// (LLM provider, model, and search summary config) are configured.
+// (LLM provider, model, search summary config, and from Searchcraft Engine
+// 0.12.0 semantic search and its intent detection model) are configured.
 $capabilities = $searchcraft->index()->getCapabilities('blog');
+```
+
+The `ai` object carries `enabled`, `searchSummaryConfigured`,
+`llmProviderConfigured`, `llmModelConfigured`, `semanticSearchConfigured` and
+`intentDetectionModelConfigured`. Engines before 0.12.0 do not send the last
+two.
+
+### Check AI Capabilities for a Federation
+
+Requires Searchcraft Engine 0.12.0 or later, and a read key created for the
+federation.
+
+```php
+// Same shape as the index capabilities, reporting on the federation's own
+// ai_enabled and ai settings, never its member indexes'.
+$capabilities = $searchcraft->federation()->getFederationCapabilities('galaxy_news_federation');
 ```
 
 ### Streaming AI Search Summaries
 
 The index must have `ai_enabled: true` and a valid `ai.search_summary`
-configuration. The engine streams Server-Sent Events: one `metadata`
-event, any number of `delta` events with `content` chunks, and a final
-`done` event. `searchSummary()` returns every parsed event, and you may
-optionally pass a callback to react to events as they arrive.
+configuration, and the key must be a read key that also carries the AI add-on
+(`Permissions::PRESET_READ | Permissions::PRESET_AI`). The engine streams
+Server-Sent Events: one `metadata` event, any number of `delta` events with
+`content` chunks, and a final `done` event. `searchSummary()` returns every
+parsed event, and you may optionally pass a callback to react to events as
+they arrive. A query with a `semantic` clause is rejected with a 400. See
+[Search Result Summaries](https://docs.searchcraft.io/api/search-summaries/?utm_campaign=oss&utm_source=github&utm_medium=searchcraft-php-client).
 
 ```php
 // Collect all events at once
@@ -591,6 +696,30 @@ $summaryText = '';
 $searchcraft->search()->searchSummary(
     'blog',
     'search term',
+    ['limit' => 5],
+    function (string $event, $data) use (&$summaryText) {
+        if ($event === 'delta' && isset($data['content'])) {
+            $summaryText .= $data['content'];
+        }
+    }
+);
+```
+
+### Streaming AI Federation Summaries
+
+Requires Searchcraft Engine 0.12.0 or later. `federatedSearchSummary()`
+summarizes the merged results of a federated search and works like
+`searchSummary()`: same options, events, callback and return value. The
+federation itself must have `ai_enabled: true` and an `ai.search_summary`
+configuration (member indexes' settings are not used), and the key must be a
+read key created for the federation that also carries the AI add-on; a plain
+federation read key is rejected with a 401.
+
+```php
+$summaryText = '';
+$searchcraft->search()->federatedSearchSummary(
+    'galaxy_news_federation',
+    'election results',
     ['limit' => 5],
     function (string $event, $data) use (&$summaryText) {
         if ($event === 'delta' && isset($data['content'])) {
