@@ -8,6 +8,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
 use Searchcraft\Api\Search;
 use Searchcraft\Exception\SearchcraftException;
+use Searchcraft\Tests\Helpers\RecordingHttpClient;
 
 beforeEach(function () {
     $this->apiKey = 'test-api-key';
@@ -788,4 +789,164 @@ test('Search::federatedQuery supports occur on a string query', function () {
     ]);
 
     expect($result)->toBe($responseData);
+});
+
+test('Search::federatedSearchSummary posts to the federation summary route and asks for an event stream', function () {
+    $sse = "event: metadata\ndata: {\"results_count\":2,\"cached\":false}\n\n"
+        . "event: delta\ndata: {\"content\":\"Two reports cover the count.\"}\n\n"
+        . "event: done\ndata: {\"results_count\":2}\n\n";
+    $recorder = new RecordingHttpClient(200, $sse, ['Content-Type' => 'text/event-stream; charset=utf-8']);
+
+    $captured = [];
+    $events = $recorder->api(Search::class)->federatedSearchSummary(
+        'news',
+        'election results',
+        ['limit' => 5, 'facets' => false],
+        function (string $event, $data) use (&$captured) {
+            $captured[] = $event;
+        }
+    );
+
+    $request = $recorder->lastRequest();
+    expect($recorder->requests)->toHaveCount(1);
+    expect($request->getMethod())->toBe('POST');
+    expect((string) $request->getUri())->toBe('http://engine.test/federation/news/search/summary');
+    expect($request->getHeaderLine('Accept'))->toBe('text/event-stream');
+    expect($request->getHeaderLine('Authorization'))->toBe('read-key');
+    expect($request->getHeaderLine('Content-Type'))->toBe('application/json');
+    expect(json_decode((string) $request->getBody(), true))->toBe([
+        'query' => ['fuzzy' => ['ctx' => 'election results']],
+        'limit' => 5,
+        'facets' => false,
+    ]);
+
+    expect($events)->toBe([
+        ['event' => 'metadata', 'data' => ['results_count' => 2, 'cached' => false]],
+        ['event' => 'delta', 'data' => ['content' => 'Two reports cover the count.']],
+        ['event' => 'done', 'data' => ['results_count' => 2]],
+    ]);
+    expect($captured)->toBe(['metadata', 'delta', 'done']);
+});
+
+test('Search::searchSummary asks for an event stream and never prefers JSON', function () {
+    $recorder = new RecordingHttpClient(200, "event: done\ndata: {\"results_count\":0}\n\n");
+
+    $recorder->api(Search::class)->searchSummary('products', 'smartphone');
+
+    $request = $recorder->lastRequest();
+    expect($request->getMethod())->toBe('POST');
+    expect((string) $request->getUri())->toBe('http://engine.test/index/products/search/summary');
+    expect($request->getHeader('Accept'))->toBe(['text/event-stream']);
+    expect($request->getHeaderLine('Accept'))->not->toContain('application/json');
+});
+
+test('Search::federatedSearchSummary raises the engine error before any event', function () {
+    $recorder = new RecordingHttpClient(401, json_encode([
+        'status' => 401,
+        'data' => 'Unauthorized',
+    ]));
+    $captured = [];
+
+    try {
+        $recorder->api(Search::class)->federatedSearchSummary(
+            'news',
+            'election results',
+            [],
+            function (string $event) use (&$captured) {
+                $captured[] = $event;
+            }
+        );
+        expect(false)->toBeTrue('Expected a SearchcraftException to be thrown');
+    } catch (SearchcraftException $e) {
+        expect($e->getCode())->toBe(401);
+        expect($e->getMessage())->toBe('Unauthorized');
+    }
+
+    expect($captured)->toBe([]);
+});
+
+test('Search::federatedSearchSummary checks limit before sending', function () {
+    $recorder = new RecordingHttpClient();
+
+    expect(fn () => $recorder->api(Search::class)->federatedSearchSummary('news', 'x', ['limit' => 0]))
+        ->toThrow(SearchcraftException::class, 'limit must be a positive integer');
+    expect($recorder->requests)->toBe([]);
+});
+
+test('Search::query builds a semantic clause from a string query', function () {
+    $responseData = [
+        'status' => 200,
+        'data' => [
+            'hits' => [],
+            'count' => 37,
+            'time_taken' => 0.214,
+            'semantic' => [
+                'original_query' => 'tom hanks movies',
+                'detected_intent' => 'The user wants films starring Tom Hanks.',
+                'bm25_keywords' => ['Forrest Gump', 'Cast Away'],
+                'intent_cached' => false,
+            ],
+        ],
+    ];
+    $recorder = new RecordingHttpClient(200, json_encode($responseData));
+
+    $result = $recorder->api(Search::class)->query('movies', 'tom hanks movies', [
+        'mode' => 'semantic',
+        'occur' => 'must',
+        'limit' => 10,
+    ]);
+
+    $request = $recorder->lastRequest();
+    expect((string) $request->getUri())->toBe('http://engine.test/index/movies/search');
+    expect($request->getHeaderLine('Authorization'))->toBe('read-key');
+    expect(json_decode((string) $request->getBody(), true))->toBe([
+        'query' => [
+            'semantic' => ['ctx' => 'tom hanks movies'],
+            'occur' => 'must',
+        ],
+        'limit' => 10,
+    ]);
+    expect($result)->toBe($responseData);
+});
+
+test('Search::query forwards facets and facet_depth unchanged', function () {
+    $recorder = new RecordingHttpClient(200, json_encode([
+        'status' => 200,
+        'data' => ['hits' => [], 'count' => 7, 'time_taken' => 0.0004],
+    ]));
+
+    $result = $recorder->api(Search::class)->query(
+        'products',
+        ['exact' => ['ctx' => 'category:/fantasy']],
+        ['limit' => 1, 'facets' => false, 'facet_depth' => 2]
+    );
+
+    // facet_depth 2 is not something the engine accepts, but the client
+    // leaves that check to the engine and sends the value as given.
+    expect((string) $recorder->lastRequest()->getBody())->toBe(
+        '{"query":{"exact":{"ctx":"category:\/fantasy"}},"limit":1,"facets":false,"facet_depth":2}'
+    );
+    expect($result['data'])->not->toHaveKey('facets');
+});
+
+test('Search::federatedQuery forwards a semantic clause and facet options verbatim', function () {
+    $query = [
+        ['semantic' => ['ctx' => 'movies about a man who loses his memory']],
+        ['occur' => 'must', 'exact' => ['ctx' => 'category:/movies']],
+    ];
+    $facets = [['category' => [['path' => '/movies', 'count' => 15]]]];
+    $recorder = new RecordingHttpClient(200, json_encode([
+        'status' => 200,
+        'data' => ['hits' => [], 'count' => 15, 'time_taken' => 0.002, 'facets' => $facets],
+    ]));
+
+    $result = $recorder->api(Search::class)->federatedQuery('news', $query, ['facet_depth' => 1]);
+
+    $request = $recorder->lastRequest();
+    expect((string) $request->getUri())->toBe('http://engine.test/federation/news/search');
+    expect(json_decode((string) $request->getBody(), true))->toBe([
+        'query' => $query,
+        'facet_depth' => 1,
+    ]);
+    expect($result['data']['facets'])->toBe($facets);
 });
