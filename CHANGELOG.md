@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 Support for Searchcraft Engine 0.12.0.
 
