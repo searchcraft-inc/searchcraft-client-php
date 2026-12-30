@@ -907,6 +907,7 @@ one of `minutes`, `hours`, `days`, `weeks`, `months`, or `years`.
 
 | Client version | Searchcraft Engine |
 | -------------- | ------------------ |
+| 0.9.x          | 0.12.x             |
 | 0.8.2          | 0.11.x             |
 | 0.8.0 - 0.8.1  | 0.10.x             |
 | 0.7.x          | 0.7.9 - 0.9.x      |
