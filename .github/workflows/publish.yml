@@ -1,0 +1,93 @@
+name: Publish release
+
+# Packagist publishes every version tag it finds in this repository, so
+# creating the tag is what releases the package.
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create git tags and GitHub releases
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: json, curl, mbstring
+          tools: composer:v2
+
+      - name: Get client version
+        id: client
+        run: |
+          VERSION=$(php -r 'require "src/Searchcraft.php"; echo \Searchcraft\Searchcraft::VERSION;')
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "Could not read the version from src/Searchcraft.php (got '${VERSION}')" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Check if version is already released
+        id: check
+        env:
+          VERSION: ${{ steps.client.outputs.version }}
+        run: |
+          # ls-remote exits with 2 when no tag matches; any other failure means
+          # we could not get a clear answer and should stop rather than guess.
+          STATUS=0
+          git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" || STATUS=$?
+          case "$STATUS" in
+            0)
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "Version ${VERSION} already released, skipping."
+              ;;
+            2)
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+              echo "Version ${VERSION} has no tag yet, releasing."
+              ;;
+            *)
+              echo "Could not list the repository's tags (git exit code ${STATUS})" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Extract changelog notes
+        if: steps.check.outputs.skip == 'false'
+        env:
+          VERSION: ${{ steps.client.outputs.version }}
+        run: |
+          awk -v heading="## ${VERSION}" '$0 == heading {found=1; next} found && /^## /{exit} found{print}' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "CHANGELOG.md has no entry under '## ${VERSION}'" >&2
+            exit 1
+          fi
+
+      - name: Validate composer.json
+        if: steps.check.outputs.skip == 'false'
+        run: composer validate --no-check-publish
+
+      - name: Install dependencies
+        if: steps.check.outputs.skip == 'false'
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Run tests
+        if: steps.check.outputs.skip == 'false'
+        run: ./vendor/bin/pest
+
+      - name: Create git tag and GitHub release
+        if: steps.check.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.client.outputs.version }}
+        run: |
+          gh release create "v${VERSION}" \
+            --target "$GITHUB_SHA" \
+            --title "v${VERSION}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --latest

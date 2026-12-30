@@ -42,7 +42,7 @@ class Measure extends Base
      *
      * Uses POST /measure/event. The event payload should include
      * `event_name`, `properties`, and `user`. See the Searchcraft API docs
-     * for the exact event shape.
+     * for the exact event shape. Needs a read key.
      *
      * @param array $event The measure event payload. Must be a top-level
      *                     associative array with at least `event_name`,
@@ -60,7 +60,14 @@ class Measure extends Base
      * Track a batch of measure events.
      *
      * Uses POST /measure/batch. Each entry should follow the same payload
-     * shape as {@see trackEvent}.
+     * shape as {@see trackEvent}. The events are sent wrapped as
+     * `{"items": [...]}`, the shape the engine requires. A list that is
+     * already wrapped, `['items' => [...]]`, is sent as given.
+     *
+     * Needs a read key. Authorisation is all-or-nothing for a batch: one
+     * event the key may not record rejects them all. Storing is not, so a
+     * batch that fails may have been partly recorded. See
+     * https://docs.searchcraft.io/api/measure/
      *
      * @param array $events List of measure event payloads. Each element
      *                      should be a top-level associative array shaped
@@ -71,7 +78,11 @@ class Measure extends Base
      */
     public function trackBatch(array $events): array
     {
-        return $this->request('POST', '/measure/batch', $events);
+        if (array_keys($events) === ['items'] && is_array($events['items'])) {
+            $events = $events['items'];
+        }
+
+        return $this->request('POST', '/measure/batch', ['items' => array_values($events)]);
     }
 
     /**

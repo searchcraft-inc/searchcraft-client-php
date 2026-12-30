@@ -7,6 +7,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
 use Searchcraft\Api\Measure;
+use Searchcraft\Tests\Helpers\RecordingHttpClient;
 
 beforeEach(function () {
     $this->apiKey = 'test-api-key';
@@ -66,7 +67,7 @@ test('Measure::trackEvent posts to /measure/event', function () {
     expect($result)->toBe(['status' => 'ok']);
 });
 
-test('Measure::trackBatch posts to /measure/batch', function () {
+test('Measure::trackBatch posts the events to /measure/batch wrapped in items', function () {
     $events = [
         [
             'event_name' => 'search_completed',
@@ -91,7 +92,12 @@ test('Measure::trackBatch posts to /measure/batch', function () {
         ->andReturn($this->request);
 
     $this->request->shouldReceive('withHeader')->andReturn($this->request);
-    $this->streamFactory->shouldReceive('createStream')->once()->andReturn($this->stream);
+    // The engine requires the events wrapped in `items`; a bare array is
+    // rejected.
+    $this->streamFactory->shouldReceive('createStream')
+        ->once()
+        ->with(json_encode(['items' => $events], JSON_PRESERVE_ZERO_FRACTION))
+        ->andReturn($this->stream);
     $this->request->shouldReceive('withBody')->once()->andReturn($this->request);
     $this->httpClient->shouldReceive('sendRequest')->once()->andReturn($this->response);
 
@@ -284,4 +290,24 @@ test('Measure::getDashboardConversion passes a pre-joined index_names string thr
     $result = $this->measure->getDashboardConversion(['index_names' => 'products|articles']);
 
     expect($result)->toBe(['rows' => []]);
+});
+
+test('Measure::trackBatch sends an already wrapped batch as given and re-indexes a keyed list', function () {
+    $event = [
+        'event_name' => 'search_requested',
+        'properties' => ['searchcraft_index_names' => ['products']],
+        'user' => ['user_id' => 'u-1'],
+    ];
+    $recorder = new RecordingHttpClient(200, json_encode(['status' => 200, 'data' => '']));
+    $measure = $recorder->api(Measure::class);
+
+    $measure->trackBatch(['items' => [$event]]);
+    $measure->trackBatch([3 => $event, 7 => $event]);
+
+    [$wrapped, $keyed] = $recorder->requests;
+    expect($wrapped->getMethod())->toBe('POST');
+    expect((string) $wrapped->getUri())->toBe('http://engine.test/measure/batch');
+    expect($wrapped->getHeaderLine('Authorization'))->toBe('read-key');
+    expect(json_decode((string) $wrapped->getBody(), true))->toBe(['items' => [$event]]);
+    expect(json_decode((string) $keyed->getBody(), true))->toBe(['items' => [$event, $event]]);
 });
